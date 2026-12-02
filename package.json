@@ -1,0 +1,34 @@
+{
+  "name": "caixa-local",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^24.15.0 || ^26.0.0"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && vite build apps/web --outDir ../../dist --emptyOutDir",
+    "start": "node --env-file-if-exists=.env apps/api/server.ts",
+    "admin": "node --env-file-if-exists=.env scripts/admin.ts",
+    "demo": "node scripts/demo.ts",
+    "test": "node --test --test-isolation=none tests/*.test.ts",
+    "check": "npm test && npm run build",
+    "test:e2e": "node tests/browser.mjs",
+    "backup": "node --env-file-if-exists=.env scripts/backup.ts"
+  },
+  "dependencies": {
+    "fastify": "5.12.8",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "lucide-react": "0.468.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "prettier": "3.10.1",
+    "typescript": "5.9.3",
+    "vite": "6.4.6"
+  }
+}

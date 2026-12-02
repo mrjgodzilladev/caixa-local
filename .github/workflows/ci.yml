@@ -1,0 +1,33 @@
+name: Verificações
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run build
+      - run: npm audit --audit-level=high
+      - run: docker compose config --quiet
+      - name: Testar interface em Chrome
+        run: npm run test:e2e
+        env:
+          CHROMIUM_BIN: google-chrome
+      - run: docker compose build
+      - name: Verificar saúde do container
+        run: |
+          docker compose up -d --wait --wait-timeout 60
+          curl --fail --silent http://127.0.0.1:3000/health
+      - if: always()
+        run: docker compose down

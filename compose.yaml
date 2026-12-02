@@ -1,0 +1,20 @@
+services:
+  caixa:
+    build: .
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      APP_ORIGIN: "${APP_ORIGIN:-http://localhost:3000}"
+      TRUST_PROXY: "${TRUST_PROXY:-false}"
+    ports:
+      - "127.0.0.1:${PUBLISH_PORT:-3000}:3000"
+    volumes:
+      - caixa_data:/app/data
+    mem_limit: "${MEMORY_LIMIT:-384m}"
+    cpus: "${CPU_LIMIT:-0.75}"
+volumes:
+  caixa_data:

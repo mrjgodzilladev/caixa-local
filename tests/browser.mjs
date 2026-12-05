@@ -132,14 +132,14 @@ try {
       else task.resolve(payload.result);
     }
   });
-  const send = (method, params = {}, target = sessionId) => {
+  const send = (method, params = {}, timeoutMs = 8000) => {
     if (terminated) return Promise.reject(terminated);
     const id = ++sequence;
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         inflight.delete(id);
         reject(new Error(`Sem resposta de ${method}.`));
-      }, 8000);
+      }, timeoutMs);
       inflight.set(id, {
         resolve: (value) => {
           clearTimeout(timeout);
@@ -151,13 +151,16 @@ try {
         },
       });
       chrome.stdio[3].write(
-        JSON.stringify({ id, method, params, sessionId: target }) + "\0",
+        JSON.stringify({ id, method, params, sessionId }) + "\0",
       );
     });
   };
-  const { targetId } = await send("Target.createTarget", {
-    url: "about:blank",
-  });
+  // The first CDP response also waits for Chrome's cold startup on CI.
+  const { targetId } = await send(
+    "Target.createTarget",
+    { url: "about:blank" },
+    30_000,
+  );
   ({ sessionId } = await send("Target.attachToTarget", {
     targetId,
     flatten: true,

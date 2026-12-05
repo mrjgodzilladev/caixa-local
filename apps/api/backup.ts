@@ -1,3 +1,4 @@
+import { openDb } from "./db.ts";
 import { backup, DatabaseSync } from "node:sqlite";
 import {
   chmodSync,
@@ -79,7 +80,8 @@ export async function transfer(
     } finally {
       db.close();
     }
-    const copy = new DatabaseSync(staging);
+    if (restoring) validate(staging);
+    const copy = restoring ? openDb(staging) : new DatabaseSync(staging);
     try {
       if (restoring)
         copy.exec("DELETE FROM sessions; DELETE FROM login_limits;");

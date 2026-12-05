@@ -40,3 +40,33 @@ export function monthRange(month: string) {
   const last = new Date(Date.UTC(year, number, 0)).getUTCDate();
   return { from: `${month}-01`, to: `${month}-${last}` };
 }
+
+// Values with more than two decimal places are rejected at input.
+// An installment schedule assigns residual cents to its earliest payments.
+export function installments(total: number, count: number) {
+  if (
+    !Number.isSafeInteger(total) ||
+    total < 1 ||
+    total > MAX_CENTS ||
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > 120 ||
+    count > total
+  )
+    throw new RangeError("Confira o total e a quantidade de parcelas.");
+  const base = Math.floor(total / count);
+  return Array.from(
+    { length: count },
+    (_, index) => base + Number(index < total % count),
+  );
+}
+
+export function shiftMonth(date: string, offset: number) {
+  const [year, month, day] = date.split("-").map(Number);
+  const position = year * 12 + month - 1 + offset;
+  const targetYear = Math.floor(position / 12);
+  if (targetYear < 1900 || targetYear > 9999) return null;
+  const targetMonth = (position % 12) + 1;
+  const last = new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate();
+  return `${targetYear}-${String(targetMonth).padStart(2, "0")}-${String(Math.min(last, day)).padStart(2, "0")}`;
+}

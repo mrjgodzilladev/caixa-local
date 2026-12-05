@@ -50,7 +50,7 @@ test("backup online inclui WAL; restauração preserva dados e revoga sessões",
     );
     assert.equal(
       restored.prepare("SELECT count(*) AS n FROM migrations").get()?.n,
-      3,
+      6,
     );
     restored.close();
     const fresh = join(dir, "fresh", "caixa.sqlite");
@@ -106,5 +106,58 @@ test("a migração mantém os registros de um banco criado antes da revisão", (
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("migração incompatível reverte metadados e preserva os registros anteriores", () => {
+  const directory = mkdtempSync(join(tmpdir(), "caixa-migration-failure-"));
+  const path = join(directory, "fixture.sqlite");
+  try {
+    const old = new DatabaseSync(path);
+    try {
+      old.exec("CREATE TABLE migrations(name TEXT PRIMARY KEY) STRICT");
+      for (const name of ["001.sql", "002.sql", "003.sql"]) {
+        old.exec(
+          readFileSync(
+            new URL(`../apps/api/migrations/${name}`, import.meta.url),
+            "utf8",
+          ),
+        );
+        old.prepare("INSERT INTO migrations VALUES (?)").run(name);
+      }
+      old.exec(
+        "CREATE TABLE accounts(marker TEXT); INSERT INTO accounts VALUES ('conflito'); INSERT INTO movements(kind,description,amount,date,category_id) VALUES ('income','Legado',123,'2024-01-01',2)",
+      );
+    } finally {
+      old.close();
+    }
+    assert.throws(() => openDb(path), /already exists/);
+    const check = new DatabaseSync(path);
+    try {
+      assert.equal(
+        check.prepare("SELECT count(*) AS n FROM migrations").get()?.n,
+        3,
+      );
+      assert.equal(
+        check.prepare("SELECT amount FROM movements").get()?.amount,
+        123,
+      );
+      assert.equal(
+        check.prepare("SELECT marker FROM accounts").get()?.marker,
+        "conflito",
+      );
+      assert.equal(
+        check
+          .prepare(
+            "SELECT 1 FROM pragma_table_info('movements') WHERE name='account_id'",
+          )
+          .get(),
+        undefined,
+      );
+    } finally {
+      check.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
   }
 });

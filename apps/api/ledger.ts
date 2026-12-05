@@ -1,20 +1,33 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { civilToday } from "../../packages/shared/finance.ts";
+import {
+  civilToday,
+  installments,
+  shiftMonth,
+} from "../../packages/shared/finance.ts";
+import { accountBalances, usableAccount } from "./accounts.ts";
 import { transaction, type Db } from "./db.ts";
 import * as v from "./validation.ts";
 
 type Movement = z.infer<typeof v.movement>;
-type Debt = z.infer<typeof v.debt>;
+type Debt = z.input<typeof v.debt>;
 type Payment = z.infer<typeof v.payment>;
 type Filters = z.infer<typeof v.filters>;
 type Range = z.infer<typeof v.range>;
 const PAGE_SIZE = 30;
 
-const entries = `SELECT m.*,c.name AS category,p.debt_id FROM movements m
+const entries = `SELECT m.*,coalesce(m.account_id,1) AS effective_account_id,a.name AS account,c.name AS category,p.debt_id FROM movements m
+  JOIN accounts a ON a.id=coalesce(m.account_id,1)
   JOIN categories c ON c.id=m.category_id LEFT JOIN payments p ON p.movement_id=m.id`;
 const debts = `SELECT d.*,d.amount-coalesce(s.paid,0) AS remaining FROM debts d
   LEFT JOIN (SELECT p.debt_id,sum(m.amount) AS paid FROM payments p JOIN movements m ON m.id=p.movement_id GROUP BY p.debt_id) s ON s.debt_id=d.id`;
+
+// In the schedule, each of the first "residual" installments is one cent larger.
+const debtPosition = `SELECT *,CASE WHEN remaining > 0 THEN date(due,printf('+%d months',
+  CASE WHEN paid_credit < residual*(base+1) THEN paid_credit/(base+1)
+  ELSE residual+(paid_credit-residual*(base+1))/base END),'floor') END AS next_due
+  FROM (SELECT *,amount-remaining AS paid_credit,amount/installment_count AS base,
+    amount%installment_count AS residual FROM (${debts}))`;
 
 export function ledger(db: Db) {
   function nextId(entity: "movements" | "debts" | "payments") {
@@ -36,8 +49,12 @@ export function ledger(db: Db) {
     return row;
   }
 
-  function saveMovement(input: Movement, id?: number) {
-    return transaction(db, () => {
+  function saveMovement(
+    input: Movement,
+    id?: number,
+    withinTransaction = false,
+  ) {
+    const write = () => {
       const previous = id === undefined ? undefined : getMovement(id);
       if (
         previous &&
@@ -53,6 +70,13 @@ export function ledger(db: Db) {
         (category.archived && previous?.category_id !== input.category_id)
       )
         throw new v.Problem(400, "Escolha uma categoria ativa.");
+      const priorAccount = previous
+        ? Number(previous.account_id ?? 1)
+        : undefined;
+      const account = input.account_id ?? priorAccount ?? 1;
+      usableAccount(db, account, priorAccount);
+      if (input.expense_type && input.kind !== "expense")
+        throw new v.Problem(400, "Classifique apenas despesas.");
       const values = [
         input.kind,
         input.description,
@@ -60,16 +84,24 @@ export function ledger(db: Db) {
         input.date,
         input.category_id,
         input.note,
+        account,
+        input.expense_type === undefined && input.kind === "expense"
+          ? (previous?.expense_type ?? null)
+          : (input.expense_type ?? null),
       ] as const;
       if (id !== undefined)
         db.prepare(
-          "UPDATE movements SET kind=?,description=?,amount=?,date=?,category_id=?,note=? WHERE id=?",
+          "UPDATE movements SET kind=?,description=?,amount=?,date=?,category_id=?,note=?,account_id=?,expense_type=? WHERE id=?",
         ).run(...values, id);
-      else
+      else {
+        const newId = nextId("movements");
         db.prepare(
-          "INSERT INTO movements(id,kind,description,amount,date,category_id,note) VALUES (?,?,?,?,?,?,?)",
-        ).run(nextId("movements"), ...values);
-    });
+          "INSERT INTO movements(id,kind,description,amount,date,category_id,note,account_id,expense_type) VALUES (?,?,?,?,?,?,?,?,?)",
+        ).run(newId, ...values);
+        return newId;
+      }
+    };
+    return withinTransaction ? write() : transaction(db, write);
   }
 
   function removeMovement(id: number) {
@@ -77,6 +109,11 @@ export function ledger(db: Db) {
       getMovement(id);
       if (db.prepare("SELECT 1 FROM payments WHERE movement_id=?").get(id))
         throw new v.Problem(409, "Corrija este pagamento na página Dívidas.");
+      if (db.prepare("SELECT 1 FROM occurrences WHERE movement_id=?").get(id))
+        throw new v.Problem(
+          409,
+          "Esta movimentação está vinculada a uma ocorrência confirmada.",
+        );
       db.prepare("DELETE FROM movements WHERE id=?").run(id);
     });
   }
@@ -99,28 +136,47 @@ export function ledger(db: Db) {
   }
 
   function saveDebt(input: Debt, id?: number) {
+    const count = input.installment_count ?? 1;
     transaction(db, () => {
+      if (!shiftMonth(input.due, count - 1))
+        throw new v.Problem(400, "As parcelas ultrapassam o limite de datas.");
       if (id === undefined) {
         db.prepare(
-          "INSERT INTO debts(id,creditor,amount,due) VALUES (?,?,?,?)",
-        ).run(nextId("debts"), input.creditor, input.amount, input.due);
+          "INSERT INTO debts(id,creditor,amount,due,description,note,installment_count) VALUES (?,?,?,?,?,?,?)",
+        ).run(
+          nextId("debts"),
+          input.creditor ?? "",
+          input.amount,
+          input.due,
+          input.description ?? "",
+          input.note ?? "",
+          count,
+        );
         return;
       }
-      getDebt(id);
+      const old = getDebt(id);
       if (input.amount < paid(id))
         throw new v.Problem(
           409,
           "O valor original não pode ficar abaixo do total pago.",
         );
-      db.prepare("UPDATE debts SET creditor=?,amount=?,due=? WHERE id=?").run(
-        input.creditor,
+      db.prepare(
+        "UPDATE debts SET creditor=?,amount=?,due=?,description=?,note=?,installment_count=? WHERE id=?",
+      ).run(
+        input.creditor ?? "",
         input.amount,
         input.due,
+        input.description || String(old.description),
+        input.note ?? String(old.note),
+        count,
         id,
       );
       db.prepare(
         "UPDATE movements SET description=? WHERE id IN (SELECT movement_id FROM payments WHERE debt_id=?)",
-      ).run(`Pagamento · ${input.creditor}`, id);
+      ).run(
+        `Pagamento · ${input.creditor || input.description || old.description}`,
+        id,
+      );
     });
   }
 
@@ -140,7 +196,17 @@ export function ledger(db: Db) {
   ) {
     transaction(db, () => {
       const fingerprint = createHash("sha256")
-        .update(JSON.stringify([debtId, input.amount, input.date, input.note]))
+        .update(
+          JSON.stringify([
+            debtId,
+            input.amount,
+            input.date,
+            input.note,
+            ...(input.account_id && input.account_id !== 1
+              ? [input.account_id]
+              : []),
+          ]),
+        )
         .digest("hex");
       if (key) {
         const previous = db
@@ -159,26 +225,33 @@ export function ledger(db: Db) {
       }
       const debt = getDebt(debtId);
       const movementId = id === undefined ? undefined : getPayment(debtId, id);
+      const previousAccount =
+        movementId === undefined
+          ? undefined
+          : Number(getMovement(movementId).account_id ?? 1);
+      const account = input.account_id ?? previousAccount ?? 1;
+      usableAccount(db, account, previousAccount);
       if (input.amount > Number(debt.amount) - paid(debtId, id))
         throw new v.Problem(409, "O pagamento ultrapassa o saldo devedor.");
       if (input.date > civilToday())
         throw new v.Problem(400, "Informe uma data de pagamento até hoje.");
       if (movementId !== undefined) {
         db.prepare(
-          "UPDATE movements SET amount=?,date=?,note=? WHERE id=?",
-        ).run(input.amount, input.date, input.note, movementId);
+          "UPDATE movements SET amount=?,date=?,note=?,account_id=? WHERE id=?",
+        ).run(input.amount, input.date, input.note, account, movementId);
         return;
       }
       const newMovementId = nextId("movements");
       db.prepare(
-        `INSERT INTO movements (id,kind,description,amount,date,category_id,note)
-        VALUES (?,'expense',?,?,?,(SELECT id FROM categories WHERE system=1),?)`,
+        `INSERT INTO movements (id,kind,description,amount,date,category_id,note,account_id)
+        VALUES (?,'expense',?,?,?,(SELECT id FROM categories WHERE system=1),?,?)`,
       ).run(
         newMovementId,
-        `Pagamento · ${debt.creditor}`,
+        `Pagamento · ${debt.creditor || debt.description}`,
         input.amount,
         input.date,
         input.note,
+        account,
       );
       db.prepare(
         "INSERT INTO payments(id,debt_id,movement_id) VALUES (?,?,?)",
@@ -209,11 +282,13 @@ export function ledger(db: Db) {
   function listMovements(filter: Filters, exportAll = false) {
     const where = ` WHERE (?='' OR instr(lower(m.description || ' ' || m.note),lower(?))>0)
       AND (? IS NULL OR m.kind=?) AND (? IS NULL OR m.category_id=?)
+      AND (? IS NULL OR coalesce(m.account_id,1)=?)
       AND (? IS NULL OR m.date>=?) AND (? IS NULL OR m.date<=?) ORDER BY m.date DESC,m.id DESC`;
     const options = [
       filter.q,
       filter.kind ?? null,
       filter.category ?? null,
+      filter.account ?? null,
       filter.from ?? null,
       filter.to ?? null,
     ].flatMap((value) => [value, value]);
@@ -229,51 +304,128 @@ export function ledger(db: Db) {
     const today = civilToday();
     return db
       .prepare(
-        `SELECT *,CASE WHEN remaining=0 THEN 'paid' WHEN due<? THEN 'late' ELSE 'open' END AS status
-      FROM (${debts}) ORDER BY remaining=0,due,id`,
+        `SELECT *,CASE WHEN remaining=0 THEN 'paid' WHEN next_due<? THEN 'late' ELSE 'open' END AS status
+      FROM (${debtPosition}) ORDER BY remaining=0,next_due,id`,
       )
       .all(today);
   }
 
-  function dashboard({ from, to }: Range) {
+  function calendarDebts(first: string, from: string, to: string) {
+    return db
+      .prepare(
+        `SELECT * FROM (${debtPosition}) WHERE remaining>0 AND due BETWEEN ? AND ?
+      AND next_due<=? AND date(due,printf('+%d months',installment_count-1),'floor')>=?
+      ORDER BY next_due,id LIMIT 1001`,
+      )
+      .all(first, to, to, from);
+  }
+
+  function debtSchedule(id: number, snapshot?: ReturnType<typeof getDebt>) {
+    const debt = snapshot ?? getDebt(id);
+    let credit = snapshot ? Number(debt.paid_credit) : paid(id);
+    return installments(
+      Number(debt.amount),
+      Number(debt.installment_count),
+    ).map((amount, index) => {
+      const applied = Math.min(credit, amount);
+      credit -= applied;
+      return {
+        installment: index + 1,
+        date: shiftMonth(String(debt.due), index)!,
+        amount,
+        remaining: amount - applied,
+      };
+    });
+  }
+
+  function dashboard({ from, to }: Range, selection: readonly number[] = []) {
     const today = civilToday();
+    const end = to < today ? to : today;
+    const scope = selection.length
+      ? "AND coalesce(m.account_id,1) IN (SELECT value FROM json_each(?))"
+      : "";
+    const accountParams = selection.length ? [JSON.stringify(selection)] : [];
     const bigint = (query: string) => {
       const statement = db.prepare(query);
       statement.setReadBigInts(true);
       return statement;
     };
-    const totals =
+    const totals = (start: string, finish: string) =>
       bigint(`SELECT coalesce(sum(CASE WHEN kind='income' THEN amount END),0) AS income,
-      coalesce(sum(CASE WHEN kind='expense' THEN amount END),0) AS expense FROM movements WHERE date BETWEEN ? AND ?`).get(
-        from,
-        to,
+      coalesce(sum(CASE WHEN kind='expense' THEN amount END),0) AS expense,
+      coalesce(sum(CASE WHEN expense_type='fixed' THEN amount END),0) AS fixed,
+      coalesce(sum(CASE WHEN expense_type='variable' THEN amount END),0) AS variable,
+      count(*) AS entries FROM movements m WHERE date BETWEEN ? AND ? ${scope}`).get(
+        start,
+        finish,
+        ...accountParams,
       )!;
-    const balance =
-      bigint(`SELECT opening + (SELECT coalesce(sum(CASE kind WHEN 'income' THEN amount ELSE -amount END),0)
-      FROM movements WHERE date<=?) AS balance FROM settings`).get(today)!;
+    const current = totals(from, end);
+    const accounts = accountBalances(db, today);
+    const balance = accounts
+      .filter((row) => !selection.length || selection.includes(row.id))
+      .reduce((sum, row) => sum + BigInt(row.balance), 0n);
+    const start = Date.parse(from);
+    const day = 86_400_000;
+    const previousStart = start - (Date.parse(to) - start + day);
+    const iso = (time: number) => new Date(time).toISOString().slice(0, 10);
+    const previous =
+      previousStart >= Date.parse("1900-01-01")
+        ? totals(iso(previousStart), iso(start - day))
+        : undefined;
+    function compare(key: "income" | "expense" | "result") {
+      if (!previous) return null;
+      const read = (row: typeof current) =>
+        key === "result"
+          ? BigInt(String(row.income)) - BigInt(String(row.expense))
+          : BigInt(String(row[key]));
+      const baseline = read(previous);
+      const change = read(current) - baseline;
+      return {
+        previous: String(baseline),
+        change: String(change),
+        basisPoints:
+          baseline === 0n
+            ? null
+            : String(
+                (change * 10_000n) / (baseline < 0n ? -baseline : baseline),
+              ),
+      };
+    }
     const debtTotals = bigint(
       `SELECT coalesce(sum(remaining),0) AS outstanding,count(*) AS count FROM (${debts}) WHERE remaining>0`,
     ).get()!;
     const months = bigint(`SELECT substr(date,1,7) AS month,
       coalesce(sum(CASE WHEN kind='income' THEN amount END),0) AS income,
       coalesce(sum(CASE WHEN kind='expense' THEN amount END),0) AS expense
-      FROM movements WHERE date BETWEEN ? AND ? GROUP BY month ORDER BY month`).all(
+      FROM movements m WHERE date BETWEEN ? AND ? ${scope} GROUP BY month ORDER BY month`).all(
       from,
-      to,
+      end,
+      ...accountParams,
     );
     const categories =
       bigint(`SELECT c.name,sum(m.amount) AS amount FROM movements m JOIN categories c ON c.id=m.category_id
-      WHERE m.kind='expense' AND date BETWEEN ? AND ? GROUP BY c.id ORDER BY amount DESC,c.name`).all(
+      WHERE m.kind='expense' AND date BETWEEN ? AND ? ${scope} GROUP BY c.id ORDER BY amount DESC,c.name`).all(
         from,
-        to,
+        end,
+        ...accountParams,
       );
     return {
-      balance: String(balance.balance),
-      income: String(totals.income),
-      expense: String(totals.expense),
+      balance: String(balance),
+      income: String(current.income),
+      expense: String(current.expense),
       result: String(
-        BigInt(String(totals.income)) - BigInt(String(totals.expense)),
+        BigInt(String(current.income)) - BigInt(String(current.expense)),
       ),
+      accounts,
+      fixed: String(current.fixed),
+      variable: String(current.variable),
+      entries: String(current.entries),
+      comparison: {
+        income: compare("income"),
+        expense: compare("expense"),
+        result: compare("result"),
+      },
       outstanding: String(debtTotals.outstanding),
       debtCount: String(debtTotals.count),
       months: months.map((row) => ({
@@ -287,15 +439,15 @@ export function ledger(db: Db) {
       })),
       upcoming: db
         .prepare(
-          `SELECT * FROM (${debts}) WHERE remaining>0 AND due>=? ORDER BY due,id LIMIT 5`,
+          `SELECT * FROM (${debtPosition}) WHERE remaining>0 AND next_due>=? ORDER BY next_due,id LIMIT 5`,
         )
         .all(today),
       recent: db
         .prepare(
           entries +
-            " WHERE m.date BETWEEN ? AND ? ORDER BY m.date DESC,m.id DESC LIMIT 5",
+            ` WHERE m.date BETWEEN ? AND ? ${scope} ORDER BY m.date DESC,m.id DESC LIMIT 5`,
         )
-        .all(from, to),
+        .all(from, end, ...accountParams),
     };
   }
 
@@ -308,6 +460,8 @@ export function ledger(db: Db) {
     removeDebt,
     listMovements,
     listDebts,
+    debtSchedule,
+    calendarDebts,
     dashboard,
   };
 }

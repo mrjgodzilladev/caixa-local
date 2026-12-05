@@ -11,6 +11,7 @@ import {
   type Category,
   type Debt,
   type Movement,
+  type FinancialAccount,
   type Payment,
   type Theme,
   type User,
@@ -24,6 +25,8 @@ import {
   useData,
   type EditorSpec,
 } from "./ui.tsx";
+
+import { AccountSelect } from "./studio.tsx";
 
 type OpenEditor = (spec: EditorSpec) => void;
 type Context = { revision: number; open: OpenEditor };
@@ -47,6 +50,7 @@ const confirm = (
 export function movementEditor(
   open: OpenEditor,
   categories: Category[],
+  accounts: FinancialAccount[],
   item?: Movement,
 ) {
   open({
@@ -110,6 +114,20 @@ export function movementEditor(
             </select>
           </label>
         </div>
+        <div className="field-grid">
+          <AccountSelect
+            accounts={accounts}
+            current={item?.effective_account_id}
+          />
+          <label>
+            Classificação da despesa
+            <select name="expense_type" defaultValue={item?.expense_type ?? ""}>
+              <option value="">Sem classificação</option>
+              <option value="fixed">Fixa</option>
+              <option value="variable">Variável</option>
+            </select>
+          </label>
+        </div>
         <label>
           Observação <span>(opcional)</span>
           <textarea name="note" maxLength={1000} defaultValue={item?.note} />
@@ -126,6 +144,11 @@ export function movementEditor(
           amount: value(form),
           date: field(form, "date"),
           category_id: Number(field(form, "category_id")),
+          account_id: Number(field(form, "account_id")),
+          expense_type:
+            field(form, "kind") === "expense"
+              ? field(form, "expense_type") || null
+              : null,
           note: field(form, "note"),
         },
       ),
@@ -137,8 +160,13 @@ export function Movements({
   revision,
   open,
   categories,
+  accounts,
   add,
-}: { categories: Category[]; add: () => void } & Context) {
+}: {
+  categories: Category[];
+  accounts: FinancialAccount[];
+  add: () => void;
+} & Context) {
   const [filter, setFilter] = useState("");
   const [page, setPage] = useState(1);
   const query = new URLSearchParams(filter);
@@ -200,6 +228,7 @@ export function Movements({
               ))}
             </select>
           </label>
+          <AccountSelect name="account" accounts={accounts} all />
           <label>
             De
             <input name="from" type="date" min="1900-01-01" max="9999-12-31" />
@@ -229,7 +258,9 @@ export function Movements({
                         <button
                           className="icon-button"
                           aria-label={`Editar ${item.description}`}
-                          onClick={() => movementEditor(open, categories, item)}
+                          onClick={() =>
+                            movementEditor(open, categories, accounts, item)
+                          }
                         >
                           <Pencil size={17} />
                         </button>
@@ -292,19 +323,27 @@ function debtEditor(open: OpenEditor, debt?: Debt) {
     content: (
       <>
         <label>
-          Credor
+          Credor (opcional)
           <input
             name="creditor"
-            required
             maxLength={160}
             defaultValue={debt?.creditor}
             data-initial-focus
           />
         </label>
+        <label>
+          Descrição
+          <input
+            name="description"
+            required
+            maxLength={160}
+            defaultValue={debt?.description || debt?.creditor}
+          />
+        </label>
         <div className="field-grid">
           <Amount label="Valor original (R$)" value={debt?.amount} />
           <label>
-            Vencimento
+            Primeiro vencimento
             <input
               name="due"
               type="date"
@@ -315,10 +354,28 @@ function debtEditor(open: OpenEditor, debt?: Debt) {
             />
           </label>
         </div>
+        <label>
+          Parcelas mensais
+          <input
+            name="installment_count"
+            type="number"
+            min="1"
+            max="120"
+            required
+            defaultValue={debt?.installment_count ?? 1}
+          />
+        </label>
+        <label>
+          Observações
+          <textarea name="note" maxLength={1000} defaultValue={debt?.note} />
+        </label>
       </>
     ),
     save: (form) =>
       api(debt ? `debts/${debt.id}` : "debts", debt ? "PATCH" : "POST", {
+        description: field(form, "description"),
+        installment_count: Number(field(form, "installment_count")),
+        note: field(form, "note"),
         creditor: field(form, "creditor"),
         amount: value(form),
         due: field(form, "due"),
@@ -327,7 +384,12 @@ function debtEditor(open: OpenEditor, debt?: Debt) {
   });
 }
 
-function paymentEditor(open: OpenEditor, debt: Debt, payment?: Payment) {
+function paymentEditor(
+  open: OpenEditor,
+  debt: Debt,
+  accounts: FinancialAccount[],
+  payment?: Payment,
+) {
   const path = `debts/${debt.id}/payments`;
   const key = payment ? undefined : crypto.randomUUID();
   open({
@@ -335,7 +397,7 @@ function paymentEditor(open: OpenEditor, debt: Debt, payment?: Payment) {
     content: (
       <>
         <p>
-          Saldo devedor de {debt.creditor}:{" "}
+          Saldo devedor de {debt.description || debt.creditor}:{" "}
           <strong>{money(debt.remaining)}</strong>.
         </p>
         <div className="field-grid">
@@ -352,6 +414,7 @@ function paymentEditor(open: OpenEditor, debt: Debt, payment?: Payment) {
             />
           </label>
         </div>
+        <AccountSelect accounts={accounts} current={payment?.account_id} />
         <label>
           Observação <span>(opcional)</span>
           <textarea name="note" maxLength={1000} defaultValue={payment?.note} />
@@ -363,6 +426,7 @@ function paymentEditor(open: OpenEditor, debt: Debt, payment?: Payment) {
         payment ? `${path}/${payment.id}` : path,
         payment ? "PATCH" : "POST",
         {
+          account_id: Number(field(form, "account_id")),
           amount: value(form),
           date: field(form, "date"),
           note: field(form, "note"),
@@ -374,7 +438,12 @@ function paymentEditor(open: OpenEditor, debt: Debt, payment?: Payment) {
   });
 }
 
-function History({ debt, revision, open }: { debt: Debt } & Context) {
+function History({
+  debt,
+  revision,
+  open,
+  accounts,
+}: { debt: Debt; accounts: FinancialAccount[] } & Context) {
   const path = `debts/${debt.id}/payments`;
   const state = useData<Payment[]>(path, revision);
   return (
@@ -393,7 +462,7 @@ function History({ debt, revision, open }: { debt: Debt } & Context) {
                   <button
                     className="icon-button"
                     aria-label={`Editar pagamento de ${civilLabel(payment.date)}`}
-                    onClick={() => paymentEditor(open, debt, payment)}
+                    onClick={() => paymentEditor(open, debt, accounts, payment)}
                   >
                     <Pencil size={17} />
                   </button>
@@ -424,7 +493,39 @@ function History({ debt, revision, open }: { debt: Debt } & Context) {
   );
 }
 
-export function Debts({ revision, open }: Context) {
+function DebtSchedule({ debt, revision }: { debt: Debt; revision: number }) {
+  const state = useData<
+    { installment: number; date: string; amount: number; remaining: number }[]
+  >(`debts/${debt.id}/schedule`, revision);
+  return (
+    <Load state={state}>
+      {(rows) => (
+        <ul className="rows">
+          {rows.map((row) => (
+            <li className="row" key={row.installment}>
+              <div className="row-info">
+                <strong>Parcela {row.installment}</strong>
+                <small>
+                  {civilLabel(row.date)} ·{" "}
+                  {row.remaining
+                    ? `${money(row.remaining)} em aberto`
+                    : "Quitada"}
+                </small>
+              </div>
+              <strong>{money(row.amount)}</strong>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Load>
+  );
+}
+
+export function Debts({
+  revision,
+  open,
+  accounts,
+}: Context & { accounts: FinancialAccount[] }) {
   const state = useData<Debt[]>("debts", revision);
   const [expanded, expand] = useState<number>();
   const labels = { paid: "Quitada", late: "Vencida", open: "Pendente" };
@@ -443,8 +544,16 @@ export function Debts({ revision, open }: Context) {
                 <section className="panel debt" key={debt.id}>
                   <div className="section-head">
                     <div>
-                      <h2>{debt.creditor}</h2>
-                      <p>Vencimento em {civilLabel(debt.due)}</p>
+                      <h2>{debt.description || debt.creditor}</h2>
+                      {debt.description && debt.creditor && (
+                        <p>{debt.creditor}</p>
+                      )}
+                      {debt.note && <p>{debt.note}</p>}
+                      <p>
+                        {debt.installment_count}{" "}
+                        {debt.installment_count === 1 ? "parcela" : "parcelas"}{" "}
+                        · primeira em {civilLabel(debt.due)}
+                      </p>
                     </div>
                     <span className={`badge ${debt.status}`}>
                       {labels[debt.status]}
@@ -468,7 +577,7 @@ export function Debts({ revision, open }: Context) {
                     {!!debt.remaining && (
                       <button
                         className="primary"
-                        onClick={() => paymentEditor(open, debt)}
+                        onClick={() => paymentEditor(open, debt, accounts)}
                       >
                         Registrar pagamento
                       </button>
@@ -507,7 +616,15 @@ export function Debts({ revision, open }: Context) {
                     )}
                   </div>
                   {expanded === debt.id && (
-                    <History debt={debt} revision={revision} open={open} />
+                    <>
+                      <DebtSchedule debt={debt} revision={revision} />
+                      <History
+                        debt={debt}
+                        revision={revision}
+                        open={open}
+                        accounts={accounts}
+                      />
+                    </>
                   )}
                 </section>
               ))}
@@ -811,7 +928,7 @@ export function Settings({
                   <p>Movimentações, categorias, dívidas e pagamentos</p>
                 </div>
               </div>
-              <a className="button" href="/api/export" download>
+              <a className="button" href="/api/export?version=2" download>
                 <Download size={17} /> Exportar dados (JSON)
               </a>
             </section>

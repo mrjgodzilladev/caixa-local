@@ -233,7 +233,9 @@ export function Rows({
             <div className="row-info">
               <strong>{item.description}</strong>
               <small>
-                {item.category} · {civilLabel(item.date)}
+                {item.category}
+                {item.account ? ` · ${item.account}` : ""} ·{" "}
+                {civilLabel(item.date)}
               </small>
               {actions && item.note && <small>{item.note}</small>}
             </div>

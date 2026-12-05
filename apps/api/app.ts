@@ -14,6 +14,17 @@ import {
   tokenHash,
   type User,
 } from "./auth.ts";
+import { financialExport } from "./financial-export.ts";
+import { accountBalances, transferMoney } from "./accounts.ts";
+import { civilToday } from "../../packages/shared/finance.ts";
+import {
+  budgets,
+  goals,
+  planningRoutes,
+  simulationRoutes,
+} from "./planning.ts";
+import { calendarRoutes } from "./calendar.ts";
+import { reportRoutes } from "./reports.ts";
 import { ledger } from "./ledger.ts";
 import { csvCell } from "./csv.ts";
 import * as v from "./validation.ts";
@@ -36,6 +47,7 @@ export function createApp(db: Db, { origin, web }: Options) {
   });
   const signIn = auth(db);
   const book = ledger(db);
+  const exportBook = financialExport(db);
   const idFrom = (params: unknown, key = "id") =>
     v.parse(
       z.coerce.number().pipe(v.id),
@@ -179,9 +191,100 @@ export function createApp(db: Db, { origin, web }: Options) {
     );
     return { ok: true };
   });
-  app.get("/api/dashboard", (request) =>
-    book.dashboard(v.parse(v.range, request.query)),
-  );
+  planningRoutes(app, db, idFrom);
+  simulationRoutes(app, db);
+  calendarRoutes(app, db, book, idFrom);
+  reportRoutes(app, db, book);
+  app.get("/api/dashboard", (request) => {
+    const period = v.parse(v.range, request.query);
+    const accounts = v.parse(v.accountSelection, request.query);
+    return {
+      ...book.dashboard(period, accounts),
+      budgets: budgets(db, period.to.slice(0, 7), accounts),
+      goals: goals(db),
+    };
+  });
+  const accountName = z.string().trim().min(1).max(60);
+  app.get("/api/accounts", () => accountBalances(db, civilToday()));
+  app.post("/api/accounts", (request) => {
+    const { name, opening } = v.parse(
+      z.strictObject({ name: accountName, opening: v.opening.shape.opening }),
+      request.body,
+    );
+    transaction(db, () => {
+      if (
+        db.prepare("SELECT count(*) AS total FROM accounts").get()!.total ===
+        100
+      )
+        throw new v.Problem(409, "Limite de 100 contas financeiras.");
+      if (
+        !db
+          .prepare(
+            "INSERT INTO accounts(name,opening) VALUES (?,?) ON CONFLICT(name) DO NOTHING",
+          )
+          .run(name, opening).changes
+      )
+        throw new v.Problem(409, "Este nome já está em uso.");
+    });
+    return { ok: true };
+  });
+  app.patch("/api/accounts/:id", (request) => {
+    const { archived } = v.parse(
+      z.strictObject({ archived: z.boolean() }),
+      request.body,
+    );
+    if (
+      !db
+        .prepare("UPDATE accounts SET archived=? WHERE id=?")
+        .run(Number(archived), idFrom(request.params)).changes
+    )
+      throw new v.Problem(404, "Conta financeira não encontrada.");
+    return { ok: true };
+  });
+  app.get("/api/transfers", (request) => {
+    const { page, account, from, to } = v.parse(v.filters, request.query);
+    const rows = db
+      .prepare(
+        `SELECT t.*,s.name AS source,d.name AS target FROM transfers t
+      JOIN accounts s ON s.id=t.source_id JOIN accounts d ON d.id=t.target_id
+      WHERE (? IS NULL OR t.source_id=? OR t.target_id=?)
+      AND t.date BETWEEN ? AND ? ORDER BY t.date DESC,t.id DESC LIMIT 31 OFFSET ?`,
+      )
+      .all(
+        account ?? null,
+        account ?? null,
+        account ?? null,
+        from ?? "1900-01-01",
+        to ?? "9999-12-31",
+        (page - 1) * 30,
+      );
+    return { rows: rows.slice(0, 30), more: rows.length > 30 };
+  });
+  app.post("/api/transfers", (request) => {
+    const key = v.parse(z.uuid(), request.headers["idempotency-key"]);
+    const input = v.parse(
+      z.strictObject({
+        source_id: v.id,
+        target_id: v.id,
+        amount: v.amount,
+        date: v.date,
+        note: v.note,
+      }),
+      request.body,
+    );
+    transaction(db, () =>
+      transferMoney(
+        db,
+        key,
+        input.source_id,
+        input.target_id,
+        input.amount,
+        input.date,
+        input.note,
+      ),
+    );
+    return { id: key };
+  });
   app.get("/api/categories", () =>
     db.prepare("SELECT * FROM categories ORDER BY archived,system,name").all(),
   );
@@ -235,7 +338,7 @@ export function createApp(db: Db, { origin, web }: Options) {
     ) as Iterable<Record<string, unknown>>;
     const snapshot = reader ? rows : Array.from(rows);
     function* lines() {
-      yield "\ufeffData;Tipo;Descrição;Centavos;Categoria;Observação;Dívida\r\n";
+      yield "\ufeffData;Tipo;Descrição;Centavos;Categoria;Observação;Dívida;Conta\r\n";
       for (const row of snapshot) {
         yield (
           [
@@ -246,6 +349,7 @@ export function createApp(db: Db, { origin, web }: Options) {
             row.category,
             row.note,
             row.debt_id,
+            row.account,
           ]
             .map(csvCell)
             .join(";") + "\r\n"
@@ -262,26 +366,16 @@ export function createApp(db: Db, { origin, web }: Options) {
   });
   app.get("/api/export", (request, reply) => {
     admin(request);
-    const tables = [
-      "categories",
-      "movements",
-      "debts",
-      "payments",
-      "settings",
-    ] as const;
+    const { version } = v.parse(
+      z.object({ version: z.enum(["1", "2"]).default("1") }),
+      request.query,
+    );
+    const stream = exportBook(version === "2" ? 2 : 1);
+    reply.raw.once("close", () => stream.destroy());
     return reply
+      .type("application/json; charset=utf-8")
       .header("content-disposition", 'attachment; filename="caixa-local.json"')
-      .send(
-        transaction(db, () => ({
-          version: 1,
-          ...Object.fromEntries(
-            tables.map((table) => [
-              table,
-              db.prepare(`SELECT * FROM ${table}`).all(),
-            ]),
-          ),
-        })),
-      );
+      .send(stream);
   });
   app.post("/api/movements", (request) => {
     book.saveMovement(v.parse(v.movement, request.body));
@@ -311,10 +405,13 @@ export function createApp(db: Db, { origin, web }: Options) {
     book.removeDebt(idFrom(request.params));
     return { ok: true };
   });
+  app.get("/api/debts/:id/schedule", (request) =>
+    book.debtSchedule(idFrom(request.params)),
+  );
   app.get("/api/debts/:id/payments", (request) =>
     db
       .prepare(
-        `SELECT p.id,m.amount,m.date,m.note
+        `SELECT p.id,m.amount,m.date,m.note,coalesce(m.account_id,1) AS account_id
     FROM payments p JOIN movements m ON m.id=p.movement_id WHERE p.debt_id=? ORDER BY m.date DESC,p.id DESC`,
       )
       .all(idFrom(request.params)),

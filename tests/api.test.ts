@@ -19,12 +19,12 @@ const password = "Senha para os testes 42";
 const today = civilToday();
 
 async function fixture(t: TestContext, path = ":memory:") {
-  const db = openDb(path);
+  let db = openDb(path);
   db.prepare("INSERT INTO users(username,password,admin) VALUES (?,?,1)").run(
     "admin",
     await hashPassword(password),
   );
-  const app = createApp(db, { origin });
+  let app = createApp(db, { origin });
   t.after(async () => {
     await app.close();
     db.close();
@@ -59,7 +59,15 @@ async function fixture(t: TestContext, path = ":memory:") {
         ...headers,
       },
     });
-  return { db, app, login, request, set, cookie };
+  const restart = async () => {
+    assert.notEqual(path, ":memory:");
+    await app.close();
+    db.close();
+    db = openDb(path);
+    app = createApp(db, { origin });
+    return db;
+  };
+  return { db, app, login, request, set, cookie, restart };
 }
 
 const entry = {
@@ -388,4 +396,261 @@ test("exclusões não deixam formulários antigos apontarem para novos registros
   );
   assert.equal((await request("DELETE", "debts/2/payments/1")).statusCode, 404);
   assert.equal((await request("GET", "debts/2/payments")).json()[0].id, 2);
+});
+
+test("Studio integrado: contas, compromissos, planejamento, projeção, relatório e recuperação", async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "caixa-studio-test-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "studio.sqlite");
+  const studio = await fixture(t, path);
+  const { request } = studio;
+  let db = studio.db;
+  const send = async (
+    route: string,
+    payload: object,
+    options: { method?: "POST" | "PUT" | "PATCH"; key?: string } = {},
+  ) => {
+    const response = await request(
+      options.method ?? "POST",
+      route,
+      payload,
+      options.key ? { "idempotency-key": options.key } : {},
+    );
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json();
+  };
+  const range = monthRange(today.slice(0, 7));
+  const query = new URLSearchParams(range);
+  const overview = async () =>
+    (await request("GET", "dashboard?" + query)).json();
+
+  await send("accounts", { name: "Conta fictícia A", opening: 0 });
+  await send("movements", { ...entry, amount: 300_000, account_id: 2 });
+  await send("movements", {
+    ...entry,
+    kind: "expense",
+    amount: 50_000,
+    category_id: 4,
+    account_id: 2,
+    expense_type: "fixed",
+  });
+  await send("accounts", { name: "Conta fictícia B", opening: 0 });
+  const movement = { source_id: 2, target_id: 3, amount: 20_000, date: today };
+  const transferKey = randomUUID();
+  await Promise.all([
+    send("transfers", movement, { key: transferKey }),
+    send("transfers", movement, { key: transferKey }),
+  ]);
+  assert.equal(
+    (
+      await request(
+        "POST",
+        "transfers",
+        { ...movement, target_id: 2 },
+        { "idempotency-key": randomUUID() },
+      )
+    ).statusCode,
+    400,
+  );
+  assert.equal(
+    (
+      await request(
+        "POST",
+        "transfers",
+        { ...movement, target_id: 500 },
+        { "idempotency-key": randomUUID() },
+      )
+    ).statusCode,
+    400,
+  );
+  assert.equal(db.prepare("SELECT count(*) AS n FROM transfers").get()?.n, 1);
+  const balances = await overview();
+  assert.equal(balances.balance, "250000");
+  assert.deepEqual(
+    balances.accounts.map((row: { balance: string }) => row.balance),
+    ["0", "230000", "20000"],
+  );
+  assert.equal(balances.fixed, "50000");
+  assert.equal(balances.comparison.income.basisPoints, null);
+
+  await send("debts", {
+    description: "Ferramentas fictícias",
+    amount: 60_000,
+    installment_count: 3,
+    due: today,
+  });
+  assert.equal((await overview()).balance, "250000");
+  const key = randomUUID();
+  await Promise.all([
+    send(
+      "debts/1/payments",
+      { date: today, amount: 20_000, account_id: 2 },
+      { key },
+    ),
+    send(
+      "debts/1/payments",
+      { date: today, amount: 20_000, account_id: 2 },
+      { key },
+    ),
+  ]);
+  const afterPayment = await overview();
+  assert.deepEqual(
+    [afterPayment.balance, afterPayment.outstanding, afterPayment.expense],
+    ["230000", "40000", "70000"],
+  );
+  const schedule = (await request("GET", "debts/1/schedule")).json();
+  assert.deepEqual(
+    schedule.map((row: { remaining: number }) => row.remaining),
+    [0, 20000, 20000],
+  );
+
+  await send(
+    "budgets",
+    { month: today.slice(0, 7), category_id: 4, amount: 70_000 },
+    { method: "PUT" },
+  );
+  assert.equal((await overview()).budgets[0].remaining, "20000");
+  await send("goals", { name: "Reserva fictícia", target: 100_000, due: null });
+  await send(
+    "goals/1/contributions",
+    { amount: 60_000 },
+    { key: randomUUID() },
+  );
+  assert.equal((await overview()).balance, "230000");
+  await send("goals", {
+    name: "Segunda reserva fictícia",
+    target: 200_000,
+    due: null,
+  });
+  assert.equal(
+    (
+      await request(
+        "POST",
+        "goals/2/contributions",
+        { amount: 170_001 },
+        { "idempotency-key": randomUUID() },
+      )
+    ).statusCode,
+    409,
+  );
+  assert.equal((await request("GET", "goals")).json().available, "170000");
+
+  const rule = {
+    kind: "expense",
+    description: "Assinatura fictícia",
+    amount: 1000,
+    account_id: 2,
+    category_id: 4,
+    start: today,
+    finish: null,
+  };
+  await send("recurrences", rule);
+  assert.ok(
+    (await request("GET", "calendar?" + query))
+      .json()
+      .rows.some(
+        (row: { description: string; state: string }) =>
+          row.description === rule.description && row.state === "pending",
+      ),
+  );
+  assert.equal((await overview()).balance, "230000");
+  const scenario = {
+    name: "Cenário fictício",
+    opening: 230_000,
+    income: 10_000,
+    expense: 5_000,
+    reduction: 1_000,
+    commitments: 500,
+    months: 2,
+  };
+  assert.deepEqual((await send("scenarios", scenario)).projection, [
+    "235500",
+    "241500",
+  ]);
+  assert.equal((await overview()).balance, "230000");
+  const report = (await request("GET", "reports/json?" + query)).json();
+  const filtered = (
+    await request("GET", "reports/json?" + query + "&accounts=2&accounts=3")
+  ).json();
+  assert.deepEqual(
+    filtered.accounts.map((row: { id: number }) => row.id),
+    [2, 3],
+  );
+  const partialReport = (
+    await request("GET", "reports/json?" + query + "&account=3")
+  ).json();
+  assert.equal(partialReport.result, "0");
+  const fullJson = (await request("GET", "export?version=2")).json();
+  assert.equal(fullJson.version, 2);
+  assert.equal(fullJson.transfers.length, 1);
+  assert.equal(fullJson.movements[0].account_id, 2);
+  assert.equal(Object.hasOwn(fullJson, "users"), false);
+  const snapshot = await overview();
+  assert.deepEqual(
+    [report.income, report.expense, report.result],
+    [snapshot.income, snapshot.expense, snapshot.result],
+  );
+  assert.equal(report.bookOutstanding, "40000");
+  assert.match(
+    (await request("GET", "reports/md?" + query)).body,
+    /Relatório financeiro/,
+  );
+  assert.match(
+    (await request("GET", "reports/csv?" + query)).body,
+    /"Caixa";"Resultado";230000/,
+  );
+
+  db = await studio.restart();
+  const persisted = await overview();
+  assert.deepEqual(
+    [persisted.balance, persisted.outstanding],
+    ["230000", "40000"],
+  );
+  assert.equal((await request("GET", "scenarios")).json().length, 1);
+
+  const { transfer } = await import("../apps/api/backup.ts");
+  const copy = join(directory, "backup.sqlite");
+  const restoredPath = join(directory, "restored.sqlite");
+  await transfer(path, copy);
+  await transfer(copy, restoredPath, true);
+  const { ledger } = await import("../apps/api/ledger.ts");
+  const restored = openDb(restoredPath);
+  try {
+    const totals = ledger(restored).dashboard(range);
+    assert.deepEqual([totals.balance, totals.outstanding], ["230000", "40000"]);
+    assert.equal(
+      restored.prepare("SELECT count(*) AS n FROM sessions").get()?.n,
+      0,
+    );
+    assert.equal(
+      restored.prepare("SELECT count(*) AS n FROM scenarios").get()?.n,
+      1,
+    );
+  } finally {
+    restored.close();
+  }
+
+  const resolve = () =>
+    send("recurrences/1/occurrences", { date: today, state: "realized" });
+  const confirmed = await Promise.all([resolve(), resolve()]);
+  assert.deepEqual(confirmed[0], confirmed[1]);
+  assert.equal((await overview()).balance, "229000");
+  await send(
+    "recurrences/1",
+    { ...rule, amount: 500, description: "Valor revisado" },
+    { method: "PATCH" },
+  );
+  assert.equal((await overview()).balance, "229000");
+  assert.equal(
+    db
+      .prepare("SELECT count(*) AS n FROM movements WHERE description=?")
+      .get(rule.description)?.n,
+    1,
+  );
+  await send(
+    "debts/1/payments",
+    { date: today, amount: 40_000, account_id: 2 },
+    { key: randomUUID() },
+  );
+  assert.equal((await overview()).outstanding, "0");
 });

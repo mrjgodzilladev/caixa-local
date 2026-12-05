@@ -1,11 +1,12 @@
 :root {
   color-scheme: light;
-  --paper: #f5f4ef;
+  --paper: #f2f0e8;
   --surface: #fffefa;
   --sidebar: #eeeee6;
   --ink: #252b28;
   --muted: #525e55;
-  --forest: #243e34;
+  --forest: #152c26;
+  --lime: #b7db80;
   --on-forest: #fffefa;
   --line: #dedfd5;
   --field: #fffefa;
@@ -911,4 +912,75 @@ dialog::backdrop {
   color: var(--income);
   font-weight: 650;
   cursor: pointer;
+}
+
+.page h1 {
+  font-family: Georgia, serif;
+  font-weight: 500;
+  letter-spacing: -0.035em;
+}
+.balance strong {
+  color: var(--lime);
+}
+.studio-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr));
+  gap: 1rem;
+  margin-block: 1rem;
+}
+.studio-overview .row {
+  justify-content: space-between;
+}
+.studio-list article {
+  padding-block: 1rem;
+  border-top: 1px solid var(--line);
+}
+.studio-list h3 {
+  margin: 0;
+}
+.studio-list progress {
+  width: 100%;
+}
+.studio-list .actions {
+  margin-top: 0.8rem;
+}
+.studio-check {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+.studio-check input {
+  min-height: auto;
+  width: auto;
+}
+.studio-event {
+  flex-wrap: wrap;
+}
+.studio-table {
+  overflow-x: auto;
+  margin-top: 1rem;
+}
+.studio-table table {
+  border-collapse: collapse;
+  width: 100%;
+}
+.studio-table caption {
+  text-align: start;
+  font-weight: 650;
+}
+.studio-table th,
+.studio-table td {
+  text-align: start;
+  padding: 0.65rem;
+  border-bottom: 1px solid var(--line);
+}
+.studio-table td {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 901px) {
+  .sidebar nav {
+    overflow-y: auto;
+  }
 }

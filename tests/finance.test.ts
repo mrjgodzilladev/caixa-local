@@ -33,3 +33,20 @@ test("CSV escapa aspas, fórmulas, prefixos invisíveis e linhas", () => {
   for (const text of ["=1", "+1", "-1", "@SUM", " \t=1", "\u200b+8", "\nabc"])
     assert.equal(csvCell(text), `"'${text}"`);
 });
+
+test("parcelas exatas e calendário ancorado no dia original", async () => {
+  const { installments, shiftMonth } =
+    await import("../packages/shared/finance.ts");
+  assert.deepEqual(installments(10_000, 3), [3334, 3333, 3333]);
+  assert.equal(
+    installments(MAX_CENTS, 120).reduce((sum, item) => sum + item, 0),
+    MAX_CENTS,
+  );
+  for (const invalid of [NaN, Infinity, -1, 0, MAX_CENTS + 1, 1.5])
+    assert.throws(() => installments(invalid, 2), RangeError);
+  assert.throws(() => installments(2, 3), RangeError);
+  assert.equal(shiftMonth("2024-01-31", 1), "2024-02-29");
+  assert.equal(shiftMonth("2024-01-31", 2), "2024-03-31");
+  assert.equal(shiftMonth("2025-12-31", 1), "2026-01-31");
+  assert.equal(shiftMonth("9999-12-31", 1), null);
+});

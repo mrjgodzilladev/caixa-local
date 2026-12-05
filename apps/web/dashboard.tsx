@@ -174,10 +174,7 @@ export function Dashboard({
   );
   return (
     <>
-      <PageHeading
-        title="Visão geral"
-        detail="Veja o que entrou, o que saiu e quanto você tem hoje."
-      />
+      <PageHeading title="Visão geral" />
       <div className="period">
         <CalendarDays size={18} aria-hidden="true" />
         <label className="compact">
@@ -274,7 +271,7 @@ export function Dashboard({
               <div className="summary-grid">
                 <section className="balance">
                   <Wallet size={20} aria-hidden="true" />
-                  <h2>Saldo disponível</h2>
+                  <h2>Saldo consolidado</h2>
                   <strong className="number">
                     {money(BigInt(data.balance))}
                   </strong>
@@ -282,37 +279,124 @@ export function Dashboard({
                 </section>
                 {[
                   {
+                    key: "income" as const,
                     label: "Receitas",
                     amount: data.income,
                     icon: ArrowDownLeft,
                     detail: "Entradas no período",
                   },
                   {
+                    key: "expense" as const,
                     label: "Despesas",
                     amount: data.expense,
                     icon: ArrowUpRight,
                     detail: "Saídas no período",
                   },
                   {
+                    key: "result" as const,
                     label: "Resultado",
                     amount: data.result,
                     icon: Scale,
                     detail: "Receitas menos despesas",
                   },
                   {
+                    key: null,
                     label: "Dívidas em aberto",
                     amount: data.outstanding,
                     icon: Landmark,
                     detail: `${data.debtCount} ${data.debtCount === "1" ? "dívida pendente" : "dívidas pendentes"}`,
                   },
-                ].map(({ label, amount, icon: Icon, detail }) => (
+                ].map(({ key, label, amount, icon: Icon, detail }) => (
                   <section className="summary" key={label}>
                     <Icon size={19} aria-hidden="true" />
                     <h2>{label}</h2>
                     <strong className="number">{money(BigInt(amount))}</strong>
                     <small>{detail}</small>
+                    {key && data.comparison[key] && (
+                      <small>
+                        Período anterior ·{" "}
+                        {money(BigInt(data.comparison[key]!.previous))}
+                        {" · variação "}
+                        {money(BigInt(data.comparison[key]!.change))}
+                        {data.comparison[key]!.basisPoints !== null &&
+                          ` (${(Number(data.comparison[key]!.basisPoints) / 100).toLocaleString("pt-BR")}%)`}
+                      </small>
+                    )}
                   </section>
                 ))}
+              </div>
+              <div className="studio-overview">
+                <section className="panel">
+                  <div className="section-head">
+                    <h2>Saldo por conta</h2>
+                    <a className="text-link" href="#contas">
+                      Ver contas
+                    </a>
+                  </div>
+                  <ul className="rows">
+                    {data.accounts.map((row) => (
+                      <li className="row" key={row.id}>
+                        <span>
+                          {row.name}
+                          {row.archived ? " (arquivada)" : ""}
+                        </span>
+                        <strong className="number">
+                          {money(BigInt(row.balance))}
+                        </strong>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+                <section className="panel">
+                  <div className="section-head">
+                    <h2>Orçamentos</h2>
+                    <a className="text-link" href="#planejamento">
+                      Planejar
+                    </a>
+                  </div>
+                  {data.budgets.length ? (
+                    <ul className="rows">
+                      {data.budgets.slice(0, 4).map((row) => (
+                        <li className="row" key={row.category_id}>
+                          <span>{row.name}</span>
+                          <strong>
+                            {money(BigInt(row.consumed))} de{" "}
+                            {money(BigInt(row.amount))}
+                          </strong>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="empty">
+                      Sem limites no mês final do período.
+                    </p>
+                  )}
+                </section>
+                <section className="panel">
+                  <div className="section-head">
+                    <h2>Metas em andamento</h2>
+                    <a className="text-link" href="#planejamento">
+                      Ver metas
+                    </a>
+                  </div>
+                  {data.goals.some((row) => row.state === "active") ? (
+                    <ul className="rows">
+                      {data.goals
+                        .filter((row) => row.state === "active")
+                        .slice(0, 4)
+                        .map((row) => (
+                          <li className="row" key={row.id}>
+                            <span>{row.name}</span>
+                            <strong>
+                              {money(row.reserved)} de {money(row.target)}
+                            </strong>
+                          </li>
+                        ))}
+                    </ul>
+                  ) : (
+                    <p className="empty">Nenhuma meta em andamento.</p>
+                  )}
+                </section>
               </div>
               <div className="dashboard-grid">
                 <Evolution data={data} {...range} />
@@ -320,7 +404,15 @@ export function Dashboard({
                   <div className="section-head">
                     <div>
                       <h2>Despesas por categoria</h2>
-                      <p>Distribuição no período</p>
+                      <p>
+                        Fixas {money(BigInt(data.fixed))} · Variáveis{" "}
+                        {money(BigInt(data.variable))} · Sem classificação{" "}
+                        {money(
+                          BigInt(data.expense) -
+                            BigInt(data.fixed) -
+                            BigInt(data.variable),
+                        )}
+                      </p>
                     </div>
                   </div>
                   {data.categories.length ? (
@@ -379,8 +471,10 @@ export function Dashboard({
                             <CalendarDays size={17} />
                           </span>
                           <div className="row-info">
-                            <strong>{debt.creditor}</strong>
-                            <small>{civilLabel(debt.due)}</small>
+                            <strong>{debt.description || debt.creditor}</strong>
+                            <small>
+                              {civilLabel(debt.next_due ?? debt.due)}
+                            </small>
                           </div>
                           <strong className="number">
                             {money(debt.remaining)}

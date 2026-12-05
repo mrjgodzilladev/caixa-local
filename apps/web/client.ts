@@ -22,10 +22,17 @@ export type Movement = {
   category: string;
   note: string;
   debt_id: number | null;
+  effective_account_id: number;
+  account: string;
+  expense_type: "fixed" | "variable" | null;
 };
 export type Debt = {
   id: number;
   creditor: string;
+  description: string;
+  note: string;
+  installment_count: number;
+  next_due?: string | null;
   amount: number;
   remaining: number;
   due: string;
@@ -33,6 +40,7 @@ export type Debt = {
 };
 export type Payment = {
   id: number;
+  account_id: number;
   amount: number;
   date: string;
   note: string;
@@ -43,6 +51,15 @@ export type DashboardData = {
   expense: string;
   result: string;
   outstanding: string;
+  accounts: FinancialAccount[];
+  budgets: Budget[];
+  goals: Goal[];
+  fixed: string;
+  variable: string;
+  comparison: Record<
+    "income" | "expense" | "result",
+    { previous: string; change: string; basisPoints: string | null } | null
+  >;
   debtCount: string;
   months: { month: string; income: string; expense: string }[];
   categories: { name: string; amount: string }[];
@@ -96,3 +113,27 @@ export async function api<T = unknown>(
   }
   return response.json() as Promise<T>;
 }
+
+export type FinancialAccount = {
+  id: number;
+  name: string;
+  archived: number;
+  opening: number;
+  balance: string;
+};
+export type Budget = {
+  category_id: number;
+  name: string;
+  amount: string;
+  consumed: string;
+  remaining: string;
+};
+export type Goal = {
+  id: number;
+  name: string;
+  target: number;
+  due: string | null;
+  reserved: number;
+  remaining: number;
+  state: string;
+};

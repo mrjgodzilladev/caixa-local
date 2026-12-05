@@ -1,6 +1,6 @@
 # Caixa Local
 
-Caixa Local é um caderno financeiro para a família. Registre o que entrou e o que saiu, acompanhe as parcelas e veja quanto há em caixa. Cada pessoa entra com a própria conta e os registros são compartilhados.
+Caixa Local é um estúdio financeiro em BRL para pessoas, famílias e pequenos operadores. Controle contas e transferências, acompanhe dívidas, planeje orçamentos e metas, organize vencimentos e compare cenários em uma instalação privada. Cada pessoa entra com seu próprio usuário no livro compartilhado.
 
 ## Rodar no computador
 
@@ -36,8 +36,6 @@ O serviço usa a porta 3000 do loopback e guarda o SQLite no volume `caixa_data`
 
 ## Como o saldo é calculado
 
-O saldo disponível soma o saldo inicial e todas as receitas até hoje, descontando as despesas. Os totais da visão geral seguem as datas escolhidas. Uma parcela só entra nas despesas quando o pagamento é registrado.
+O saldo consolidado mostra o caixa até hoje. O resultado mostra as receitas menos as despesas realizadas no período escolhido. Transferências internas alteram os saldos das contas, e pagamentos de dívidas entram uma única vez como despesa. O calendário reúne compromissos e previsões ao lado das movimentações realizadas.
 
-O banco guarda valores em centavos e datas no formato de calendário. A data de hoje segue o horário de São Paulo.
-
-[Backup e restauração](docs/operacao.md) · [Verificações](docs/verificacoes.md) · [Segurança](SECURITY.md) · [Contribuição](CONTRIBUTING.md) · [Licença MIT](LICENSE)
+[Operação e backups](docs/operacao.md) · [Comparação V1/V2](docs/BENCHMARKS-V2.md) · [Integridade monetária](docs/INTEGRIDADE-V2.md) · [Segurança da V2](docs/SEGURANCA-V2.md) · [Checkpoint](docs/IMPLEMENTATION-STATUS.md) · [Licença MIT](LICENSE)

@@ -40,7 +40,7 @@ docker compose run --rm -T caixa rm /app/data/importacao.sqlite
 docker compose up -d --wait
 ```
 
-A restauração valida a cópia antes de substituir o arquivo e encerra todas as sessões. Se houver arquivos WAL, SHM ou de journal ao lado do banco, a restauração para. Preserve o banco e os arquivos de transação até confirmar o estado da instalação. Em caso de encerramento abrupto, inicie e pare a versão anterior normalmente antes de tentar novamente.
+A restauração valida e migra uma cópia temporária antes de substituir o arquivo e encerra todas as sessões. Se houver arquivos WAL, SHM ou de journal ao lado do banco, a restauração para. Preserve o banco e os arquivos de transação até confirmar o estado da instalação. Em caso de encerramento abrupto, inicie e pare a versão anterior normalmente antes de tentar novamente.
 
 ## Atualizar
 

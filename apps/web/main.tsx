@@ -2,6 +2,11 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import {
   ArrowLeftRight,
+  CalendarDays,
+  ChartNoAxesCombined,
+  FileDown,
+  Target,
+  Wallet,
   LayoutDashboard,
   LogOut,
   Plus,
@@ -9,7 +14,20 @@ import {
   Tags,
   WalletCards,
 } from "lucide-react";
-import { api, ApiError, type Category, type User } from "./client.ts";
+import {
+  api,
+  ApiError,
+  type Category,
+  type FinancialAccount,
+  type User,
+} from "./client.ts";
+import {
+  Calendar,
+  FinancialAccounts,
+  Planning,
+  Reports,
+  Simulations,
+} from "./studio.tsx";
 import { Dashboard } from "./dashboard.tsx";
 import {
   Categories,
@@ -24,7 +42,12 @@ import "./style.css";
 const pages = [
   ["visao-geral", "Visão geral", LayoutDashboard],
   ["movimentacoes", "Movimentações", ArrowLeftRight],
+  ["contas", "Contas", Wallet],
   ["dividas", "Dívidas", WalletCards],
+  ["planejamento", "Planejamento", Target],
+  ["calendario", "Calendário", CalendarDays],
+  ["simulacoes", "Simulações", ChartNoAxesCombined],
+  ["relatorios", "Relatórios", FileDown],
   ["categorias", "Categorias", Tags],
   ["configuracoes", "Configurações", Settings2],
 ] as const;
@@ -125,6 +148,7 @@ function Workspace({
   const [leaving, setLeaving] = useState(false);
   const main = useRef<HTMLElement>(null);
   const categories = useData<Category[]>("categories", revision);
+  const accounts = useData<FinancialAccount[]>("accounts", revision);
   useEffect(() => {
     const follow = () => {
       if (location.hash === "#conteudo") return;
@@ -141,10 +165,12 @@ function Workspace({
     return () => clearTimeout(timer);
   }, [feedback]);
   const add = () => {
-    if (categories.data) movementEditor(open, categories.data);
-    else if (categories.error) {
-      setFeedback(categories.error);
-      categories.retry();
+    if (categories.data && accounts.data)
+      movementEditor(open, categories.data, accounts.data);
+    else if (categories.error || accounts.error) {
+      setFeedback(categories.error ?? accounts.error ?? "");
+      if (categories.error) categories.retry();
+      if (accounts.error) accounts.retry();
     }
   };
   async function logout() {
@@ -196,11 +222,15 @@ function Workspace({
       </aside>
       <main id="conteudo" tabIndex={-1} ref={main}>
         <div className="topbar">
-          <span>Caixa da família</span>
+          <span>Financial Intelligence Studio</span>
           <button
             className="primary"
             onClick={add}
-            disabled={!categories.data && !categories.error}
+            disabled={
+              (!categories.data || !accounts.data) &&
+              !categories.error &&
+              !accounts.error
+            }
           >
             <Plus size={19} /> Nova movimentação
           </button>
@@ -214,10 +244,43 @@ function Workspace({
               revision={revision}
               open={open}
               categories={categories.data ?? []}
+              accounts={accounts.data ?? []}
               add={add}
             />
           )}
-          {page === "dividas" && <Debts revision={revision} open={open} />}
+          {page === "dividas" && (
+            <Debts
+              revision={revision}
+              open={open}
+              accounts={accounts.data ?? []}
+            />
+          )}
+          {page === "contas" && (
+            <FinancialAccounts
+              revision={revision}
+              open={open}
+              accounts={accounts.data ?? []}
+            />
+          )}
+          {page === "planejamento" && (
+            <Planning
+              revision={revision}
+              open={open}
+              categories={categories.data ?? []}
+            />
+          )}
+          {page === "calendario" && (
+            <Calendar
+              revision={revision}
+              open={open}
+              accounts={accounts.data ?? []}
+              categories={categories.data ?? []}
+            />
+          )}
+          {page === "simulacoes" && (
+            <Simulations revision={revision} open={open} />
+          )}
+          {page === "relatorios" && <Reports accounts={accounts.data ?? []} />}
           {page === "categorias" &&
             (categories.data ? (
               <Categories categories={categories.data} open={open} />

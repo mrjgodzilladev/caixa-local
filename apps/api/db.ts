@@ -28,9 +28,19 @@ export function openDb(path: string) {
       db.exec(
         "CREATE TABLE IF NOT EXISTS migrations (name TEXT PRIMARY KEY) STRICT",
       );
-      for (const name of readdirSync(directory).sort()) {
-        if (db.prepare("SELECT name FROM migrations WHERE name=?").get(name))
-          continue;
+      const known = readdirSync(directory)
+        .filter((name) => /^\d+\.sql$/.test(name))
+        .sort();
+      const applied = new Set(
+        db
+          .prepare("SELECT name FROM migrations")
+          .all()
+          .map((row) => String(row.name)),
+      );
+      if ([...applied].some((name) => !known.includes(name)))
+        throw new Error("Este banco usa migrações de uma versão incompatível.");
+      for (const name of known) {
+        if (applied.has(name)) continue;
         db.exec(readFileSync(new URL(name, directory), "utf8"));
         db.prepare("INSERT INTO migrations VALUES (?)").run(name);
       }

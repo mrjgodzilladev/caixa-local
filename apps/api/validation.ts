@@ -38,11 +38,11 @@ export function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   return result.data;
 }
 
-const date = z.iso
+export const date = z.iso
   .date()
   .refine((value) => value >= "1900-01-01" && value <= "9999-12-31");
-const amount = z.number().int().min(1).max(MAX_CENTS);
-const note = z.string().trim().max(1000).default("");
+export const amount = z.number().int().min(1).max(MAX_CENTS);
+export const note = z.string().trim().max(1000).default("");
 export const id = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 export const kind = z.enum(["income", "expense"]);
 export const range = z
@@ -55,13 +55,29 @@ export const movement = z.strictObject({
   note,
   description: z.string().trim().min(1).max(160),
   category_id: id,
+  account_id: id.optional(),
+  expense_type: z.enum(["fixed", "variable"]).nullable().optional(),
 });
-export const debt = z.strictObject({
-  creditor: z.string().trim().min(1).max(160),
+export const debt = z
+  .strictObject({
+    creditor: z.string().trim().max(160).default(""),
+    description: z.string().trim().max(160).default(""),
+    note,
+    installment_count: z.number().int().min(1).max(120).default(1),
+    amount,
+    due: date,
+  })
+  .refine(
+    (row) =>
+      Boolean(row.creditor || row.description) &&
+      row.installment_count <= row.amount,
+  );
+export const payment = z.strictObject({
   amount,
-  due: date,
+  date,
+  note,
+  account_id: id.optional(),
 });
-export const payment = z.strictObject({ amount, date, note });
 export const category = z.strictObject({
   name: z.string().trim().min(1).max(60),
   archived: z.boolean().default(false),
@@ -85,9 +101,25 @@ export const filters = z
   .object({
     q: z.string().trim().max(120).default(""),
     kind: kind.optional(),
+    account: z.coerce.number().pipe(id).optional(),
     category: z.coerce.number().pipe(id).optional(),
     from: date.optional(),
     to: date.optional(),
     page: z.coerce.number().int().min(1).max(1_000_000).default(1),
   })
   .refine((value) => !value.from || !value.to || value.from <= value.to);
+
+export const accountSelection = z
+  .object({
+    account: z.coerce.number().pipe(id).optional(),
+    accounts: z
+      .union([z.string().max(16), z.array(z.string().max(16)).max(100)])
+      .optional(),
+  })
+  .transform(({ account, accounts }) => [
+    ...new Set([
+      ...(account === undefined ? [] : [String(account)]),
+      ...[accounts ?? []].flat(),
+    ]),
+  ])
+  .pipe(z.array(z.coerce.number<string>().pipe(id)).max(100));

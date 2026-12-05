@@ -277,7 +277,7 @@ try {
   await fill("username", "familia");
   await fill("password", password);
   await click("form button", "Entrar");
-  await visible("Saldo disponível");
+  await visible("Saldo consolidado");
 
   await click(".topbar button");
   await wait(exists("dialog[open]"));
@@ -335,6 +335,7 @@ try {
   await nav("dividas");
   await click("button", "Nova dívida");
   await fillDialog("creditor", "Oficina fictícia");
+  await fillDialog("description", "Oficina fictícia");
   await fillDialog("amount", "200,00");
   await submit("/api/debts");
   await visible("Oficina fictícia");
@@ -359,6 +360,87 @@ try {
   );
   assert.match(csv, /Feira de teste/);
   assert.doesNotMatch(csv, /Oficina fictícia/);
+
+  await nav("contas");
+  for (const name of ["Carteira fictícia", "Reserva fictícia"]) {
+    await click("button", "Nova conta financeira");
+    await fillDialog("name", name);
+    await submit("/api/accounts");
+    await visible(name);
+  }
+  await click(".topbar button");
+  await fillDialog("description", "Receita fictícia de dezembro");
+  await fillDialog("kind", "income");
+  await fillDialog("amount", "3000,00");
+  await fillDialog("account_id", "2");
+  await fillDialog("category_id", "2");
+  await submit("/api/movements");
+  await click(".topbar button");
+  await fillDialog("description", "Suprimentos fictícios");
+  await fillDialog("amount", "500,00");
+  await fillDialog("account_id", "2");
+  await fillDialog("category_id", String(foodId));
+  await submit("/api/movements");
+  await click("button", "Transferir");
+  await fillDialog("source_id", "2");
+  await fillDialog("target_id", "3");
+  await fillDialog("amount", "200,00");
+  await submit("/api/transfers");
+  await visible("Carteira fictícia → Reserva fictícia");
+  await capture("contas.png");
+
+  await nav("planejamento");
+  await click("button", "Novo orçamento");
+  await fillDialog("category_id", String(foodId));
+  await fillDialog("amount", "700,00");
+  await submit("/api/budgets", "PUT");
+  await click("button", "Nova meta");
+  await fillDialog("name", "Reforma fictícia");
+  await fillDialog("amount", "1000,00");
+  await submit("/api/goals");
+  await click("button", "Aportar");
+  await fillDialog("amount", "350,00");
+  await submit("/api/goals/1/contributions");
+  await visible("R$\u00a0350,00");
+  await capture("planejamento.png");
+
+  await nav("calendario");
+  await click("button", "Nova recorrência");
+  await fillDialog("description", "Internet fictícia");
+  await fillDialog("amount", "119,90");
+  await fillDialog("category_id", String(foodId));
+  await fillDialog("account_id", "2");
+  await submit("/api/recurrences");
+  await visible("Internet fictícia");
+  await capture("calendario.png");
+
+  const getDashboard = () =>
+    js(
+      `fetch("/api/dashboard?${new URLSearchParams(period)}").then(r=>r.json())`,
+    );
+  const actual = await getDashboard();
+  await nav("simulacoes");
+  await click("button", "Novo cenário");
+  await fillDialog("name", "Cenário fictício");
+  await fillDialog("opening", "2500,00");
+  await fillDialog("income", "300,00");
+  await fillDialog("expense", "100,00");
+  await submit("/api/scenarios");
+  await visible("Cenário fictício");
+  await click(".studio-check input");
+  await visible("Saldo projetado por mês");
+  const later = await getDashboard();
+  assert.equal(later.balance, actual.balance);
+  assert.equal(later.result, actual.result);
+  await capture("simulacoes.png");
+
+  await nav("relatorios");
+  await click("button", "Preparar relatório");
+  const report = await js(
+    "fetch(document.querySelector('a[href^=\"/api/reports/json\"]').href).then(r=>r.json())",
+  );
+  assert.equal(report.result, actual.result);
+  await capture("relatorios.png");
 
   await nav("visao-geral");
   await visible("Evolução mensal");
@@ -387,6 +469,11 @@ try {
     "visao-geral",
     "movimentacoes",
     "dividas",
+    "contas",
+    "planejamento",
+    "calendario",
+    "simulacoes",
+    "relatorios",
     "categorias",
     "configuracoes",
   ]) {
@@ -408,6 +495,36 @@ try {
   await nav("visao-geral");
   await visible("Evolução mensal");
   await capture("movel.png");
+  db.prepare(
+    `WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i<10000)
+    INSERT INTO movements(kind,description,amount,date,category_id,note)
+    SELECT 'expense','Carga fictícia de exportação',1,'2024-01-01',5,? FROM ids`,
+  ).run("x".repeat(900));
+  assert.equal(
+    await js(`(async () => {
+    const controller = new AbortController();
+    const response = await fetch("/api/export", {signal: controller.signal});
+    await response.body.getReader().read();
+    controller.abort();
+    return response.status;
+  })()`),
+    200,
+  );
+  assert.equal(
+    await js(`(async () => {
+    for (let attempt=0;attempt<20;attempt++) {
+      const response=await fetch("/api/export");
+      if (response.status===200) {
+        await response.body.cancel();
+        return response.status;
+      }
+      if(response.status!==429) return response.status;
+      await new Promise(done=>setTimeout(done,50));
+    }
+    return 429;
+  })()`),
+    200,
+  );
   await click('button[aria-label="Sair"]');
   await visible("Entre no seu caixa");
   console.info("E2E aprovado em 1440×960 e 375×812.");
